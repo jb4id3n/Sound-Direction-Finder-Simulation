@@ -1,4 +1,3 @@
-import math
 import numpy as np
 import matplotlib.pyplot as plt
 
@@ -17,7 +16,7 @@ def generate_drone_sound(ak, plot=False):
     t = np.arange(num_samples) / fs
 
     # GENERATE TEST DRONE SIGNAL
-    num_harmonics = math.floor(source_fmax/bpf)
+    num_harmonics = int(np.floor(source_fmax/bpf))
     source_tone = 0
     for k in range(num_harmonics):
         # ak = 1/(k+1) # amplitude (decrease as harmonics increase)
@@ -63,37 +62,66 @@ def generate_drone_sound(ak, plot=False):
 
     return source
 
-# def run_ideal_simulation(source):
-#     # peak = 1 # peak amplitude
+def run_ideal_simulation(source):
+    # peak = 1 # peak amplitude
 
-#     #                 # sweep parameters
-#     # angle_boundary = 60 #(degrees)
-#     # divisions = 12
-#     # #
+    #                 # sweep parameters
+    # angle_boundary = 60 #(degrees)
+    # divisions = 12
+    # #
 
-#     dm = 0.05 # dist b/w mics [m]
-#     c = 343 # speed of sound in air [m/s]
-#     num_mics = 16
-#     source_az = 30 # [degrees]
-#     source_el = 10 # [degrees]
+    dm = 0.05 # dist b/w mics [m]
+    c = 343 # speed of sound in air [m/s]
+    num_mics_per_arm = 8
+    source_theta = 30 # [degrees] azimuth angle
+    source_phi = 10 # [degrees] elevation angle
 
-#     # CREATE TIME VECTOR
-#     num_samples = int(round(fs * duration)) # total amount of samples
-#     t = np.arange(num_samples) / fs
+    # CREATE TIME VECTOR
+    num_samples = int(round(fs * duration)) # total amount of samples
+    t = np.arange(num_samples) / fs
 
-#     #calculate mic delay for given parameters
-#     mic_delay = (dm * np.sin( (np.pi*source_angle)/180 ))/c
+    # FILL MIC_POSTIION_VECTOR
+    mic_position_vector = [] # 16 x 3
+        # FILL HORIZONTAL AXIS
+    for i in range(num_mics_per_arm):
+        x = (i * dm) - ((num_mics_per_arm-1)*dm)/2
+        y = 0.0
+        z = 0.0
+        mic_position_vector.append([x, y, z])
+        # FILL VERTICAL AXIS
+    for i in range(num_mics_per_arm):
+        x = 0.0
+        y = 0.0
+        z = (i * dm) - ((num_mics_per_arm-1)*dm)/2
+        mic_position_vector.append([x, y, z])
 
-#     # time delay -> phase (in rads)
-#     phase_delay = mic_delay * (2 * np.pi * frequency)
+    # mic_position_vector = np.array(mic_position_vector)
+    # print(mic_position_vector)
 
-#     # generate mic inputs
-#     mic_array = []
-#     for i in range(0, num_of_mics):
-#         mic_array.append(peak * np.sin((2 * np.pi * frequency * t) - i * phase_delay))
+    # COMPUTE UNIT VECTOR IN DIRECTION OF SOURCE
+    x = np.sin(source_theta)*np.sin(source_phi)
+    y = 0.0
+    z = np.sin(source_phi)
+        # NORMALIZE VECTOR
+    magnitude = np.sqrt((x ** 2) + (z ** 2))
+    source_unit_vector = np.array([x/magnitude, y/magnitude, z/magnitude])
+    # print(source_unit_vector)
+
+    # COMPUTE MIC_DELAYS AND FILL ARRAY
+    mic_delays = []
+    for i in range(len(mic_position_vector)):
+        if(i < 8):# horizontal axis
+            delay_from_center = (float(mic_position_vector[i][0]) * float(source_unit_vector[0])) / c
+        else: # vertical axis
+            delay_from_center = (float(mic_position_vector[i][2]) * float(source_unit_vector[2])) / c
+
+        mic_delays.append(delay_from_center)
+    # print(mic_delays)
+
 
 def main():
     source = generate_drone_sound(ak = 1)
+    run_ideal_simulation(source)
 
 main()
 
