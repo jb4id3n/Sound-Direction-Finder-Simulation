@@ -7,6 +7,8 @@ source_fmax = 6000.0 # [Hz]
 bpf = 200.0 # [Hz]
 seed = 42
 tbr_dB = 0.0 # [dB] tone-to-broadband ratio
+frame_length = 1024
+f_lo = 1000 # [Hz]
 
 def generate_drone_sound(ak, plot=False):
     rng = np.random.default_rng(seed)
@@ -30,7 +32,7 @@ def generate_drone_sound(ak, plot=False):
     noise = rng.standard_normal(num_samples)
     noise *= np.sqrt(target_noise_power / np.mean(noise ** 2))
 
-    source = source_tone + noise
+    source = source_tone + noise # (fs*duration, ) sound at each sampled instant of time
     
     # PLOT SIGNAL
     if plot:
@@ -62,66 +64,146 @@ def generate_drone_sound(ak, plot=False):
 
     return source
 
-def run_ideal_simulation(source):
-    # peak = 1 # peak amplitude
-
-    #                 # sweep parameters
-    # angle_boundary = 60 #(degrees)
-    # divisions = 12
-    # #
-
+def run_ideal_simulation(source, source_theta, source_phi, plot=False):
     dm = 0.05 # dist b/w mics [m]
     c = 343 # speed of sound in air [m/s]
     num_mics_per_arm = 8
-    source_theta = 30 # [degrees] azimuth angle
-    source_phi = 10 # [degrees] elevation angle
+    # source_theta = 30 # [degrees] azimuth angle
+    # source_phi = 10 # [degrees] elevation angle
+    az_grid = np.arange(-60, 61, 1)
+    el_grid = np.arange(-45, 46, 1)
+    heatmap = np.zeros((len(el_grid), len(az_grid)))
 
-    # CREATE TIME VECTOR
+    ##### CREATE RECEIVED MIC SIGNALS #####
+        # CREATE TIME VECTOR
     num_samples = int(round(fs * duration)) # total amount of samples
     t = np.arange(num_samples) / fs
 
-    # FILL MIC_POSTIION_VECTOR
-    mic_position_vector = [] # 16 x 3
-        # FILL HORIZONTAL AXIS
+        # FILL MIC_POSTIION_VECTOR
+    mic_position_vector = [] # 16 x 3; 0-7 = l-to-r, 8-15 = b-to-t
+            # FILL HORIZONTAL AXIS
     for i in range(num_mics_per_arm):
         x = (i * dm) - ((num_mics_per_arm-1)*dm)/2
         y = 0.0
         z = 0.0
         mic_position_vector.append([x, y, z])
-        # FILL VERTICAL AXIS
+            # FILL VERTICAL AXIS
     for i in range(num_mics_per_arm):
         x = 0.0
         y = 0.0
         z = (i * dm) - ((num_mics_per_arm-1)*dm)/2
         mic_position_vector.append([x, y, z])
+    mic_position_vector = np.array(mic_position_vector)
+    # print(mic_position_vector.shape)
 
-    # mic_position_vector = np.array(mic_position_vector)
-    # print(mic_position_vector)
-
-    # COMPUTE UNIT VECTOR IN DIRECTION OF SOURCE
-    x = np.sin(source_theta)*np.sin(source_phi)
-    y = 0.0
-    z = np.sin(source_phi)
-        # NORMALIZE VECTOR
-    magnitude = np.sqrt((x ** 2) + (z ** 2))
-    source_unit_vector = np.array([x/magnitude, y/magnitude, z/magnitude])
+        # COMPUTE UNIT VECTOR IN DIRECTION OF SOURCE
+    x = np.sin(np.deg2rad(source_theta)) * np.cos(np.deg2rad(source_phi))
+    y = np.cos(np.deg2rad(source_theta)) * np.cos(np.deg2rad(source_phi))
+    z = np.sin(np.deg2rad(source_phi))
+    # magnitude = np.sqrt((x ** 2) + (y ** 2) + (z ** 2)); print(magnitude)
+    source_unit_vector = np.array([x, y, z])
     # print(source_unit_vector)
 
-    # COMPUTE MIC_DELAYS AND FILL ARRAY
-    mic_delays = []
-    for i in range(len(mic_position_vector)):
-        if(i < 8):# horizontal axis
-            delay_from_center = (float(mic_position_vector[i][0]) * float(source_unit_vector[0])) / c
-        else: # vertical axis
-            delay_from_center = (float(mic_position_vector[i][2]) * float(source_unit_vector[2])) / c
+        # COMPUTE MIC_DELAYS AND FILL ARRAY
+    delays_from_center = np.array((mic_position_vector @ source_unit_vector) / c) # 16 x 1
+    # print(delays_from_center)
 
-        mic_delays.append(delay_from_center)
-    # print(mic_delays)
+        # APPLY DELAYS TO EACH MIC SIGNAL IN FREQUENCY DOMAIN
+    num_samples = int(round(fs * duration))
+    source_fft = np.fft.rfft(source) # (2401,)'frequency spread' of total clip; 0-24k, 10Hz steps
+    freq_bins = np.fft.rfftfreq(num_samples, 1/fs) # (2401,) each bin's frequency
+    mic_signals = []
+    for delay in delays_from_center:
+        signal_fft = source_fft * (np.e ** (2j * np.pi * freq_bins * delay)) # multiply by phase shift\
+        signal_time = np.fft.irfft(signal_fft, n=num_samples)
+        mic_signals.append(signal_time)
+    mic_signals = np.array(mic_signals) # (16, 4800)
+    # print(mic_signals.shape)
+    ########################################
 
+    ##### COMPUTE ESTIMATED POSITION #####
+    start = 1024
+    mic_frames = mic_signals[:, start:start+frame_length] # (16, frame_length)
+    mic_frames = mic_frames * np.hanning(frame_length) # (16, frame_length) apply windowing to avoid sudden jumps in signal
+
+    frame_fft = np.fft.rfft(mic_frames, axis=1) # (16, (frame_length/2)+1)
+    bin_freqs = np.fft.rfftfreq(frame_length, 1/fs) # ((frame_length/2)+1,)
+    # print(mic_frames.shape)
+
+        # MASK FREQUENCY BAND OF MIC SETUP
+    f_hi = c/(2*dm)
+    frame_fft = frame_fft[:, (bin_freqs >= f_lo) & (bin_freqs <= f_hi)]
+    bin_freqs = bin_freqs[(bin_freqs >= f_lo) & (bin_freqs <= f_hi)]
+    # print(bin_freqs.shape)
+
+        # PERFORM PHAT: ISOLATE PHASES
+    frame_fft /= (np.abs(frame_fft) + 1e-12) # (16, 51); measured phase of frequency k at mic m
+    # 1e-12 to avoid division by zero
+
+        # GUESS-AND-CHECK LOOP
+    for i, theta in enumerate(az_grid):
+        for j, phi in enumerate(el_grid):
+            # BUILD TIMING PATTERN FOR CANDIDATE ANGLE
+            x = np.sin(np.deg2rad(theta)) * np.cos(np.deg2rad(phi))
+            y = np.cos(np.deg2rad(theta)) * np.cos(np.deg2rad(phi))
+            z = np.sin(np.deg2rad(phi))
+            direction_vector = np.array([x, y, z])
+            steering_delays = (mic_position_vector @ direction_vector)/c
+
+            # BUILD SCORING_GRID
+            # [mics, frequency] = phase delay in radians for each mic at each frequency for current candidate direction
+            steering_phases = (steering_delays * bin_freqs.reshape(-1, 1) * 2 * np.pi).T # (16, n_bins)
+            # print(scoring_grid.shape)
+
+            # MULTIPLY BY PHASE CONJUGATE TO UNDO DELAY
+            aligned_fft = frame_fft * (np.e ** (-1j * steering_phases)) # (16, n_bins): phase conjugate
+            per_bin = np.sum(aligned_fft, axis=0) # (n_bins,): add the 16 mics per frequency
+            score = np.sum(np.abs(per_bin) ** 2) # steered response power: total power of the beamformer's output, steered at this candidate, added up over every frequency in your band
+            # print(per_bin.shape)
+
+            # FILL HEATMAP WITH SCORES FOR EACH DIRECTION
+            heatmap[j, i] = score
+
+    j, i = np.unravel_index(np.argmax(heatmap), heatmap.shape)
+    best_theta, best_phi = az_grid[i], el_grid[j]
+    # print(best_theta, best_phi)
+
+    if plot:
+        # Each mic in its own row, offset vertically so they don't overlap.
+        # Zoomed in to a few ms so the shifts between mics are visible.
+        offset = 3 * np.std(mic_signals)            # vertical spacing between traces
+        t_ms = t * 1e3
+
+        fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12, 8), sharex=True)
+
+        for m in range(8):                           # horizontal arm: mics 0-7
+            ax1.plot(t_ms, mic_signals[m] + m * offset, lw=0.8)
+        ax1.set_yticks([m * offset for m in range(8)])
+        ax1.set_yticklabels([f"mic {m}" for m in range(8)])
+        ax1.set_ylabel("Horizontal arm (left to right)")
+        ax1.set_title("Horizontal arm")
+
+        for m in range(8, 16):                       # vertical arm: mics 8-15
+            ax2.plot(t_ms, mic_signals[m] + (m - 8) * offset, lw=0.8)
+        ax2.set_yticks([(m - 8) * offset for m in range(8, 16)])
+        ax2.set_yticklabels([f"mic {m}" for m in range(8, 16)])
+        ax2.set_ylabel("Vertical arm (bottom to top)")
+        ax2.set_title("Vertical arm")
+
+        for ax in (ax1, ax2):
+            ax.set_xlim(20, 23)                      # a 3 ms window; change to taste
+            ax.set_xlabel("Time (ms)")
+            ax.grid(True)
+
+        plt.tight_layout()
+        plt.show()
+
+    return float(best_theta), float(best_phi)
 
 def main():
     source = generate_drone_sound(ak = 1)
-    run_ideal_simulation(source)
+    theta, phi = run_ideal_simulation(source, source_theta=-27.5, source_phi=-3.9)
+    print(f"Predicted angles: {theta, phi}")
 
 main()
 
